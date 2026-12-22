@@ -1,0 +1,218 @@
+openapi: 3.0.3
+info:
+  title: API de Pedidos da Loja Aurora
+  version: 1.0.0
+  description: >
+    Contrato da API de Pedidos usada pelo site, pelo aplicativo e pelo marketplace parceiro.
+    Valores monetários em centavos. Dados do meio de pagamento não passam por esta API:
+    o cliente envia apenas o token emitido pelo provedor de pagamento.
+servers:
+  - url: https://api.lojaaurora.example/v1
+security:
+  - bearerAuth: []
+paths:
+  /pedidos:
+    post:
+      operationId: criarPedido
+      summary: Cria um pedido
+      description: >
+        Reserva o estoque, registra o pedido e pede a autorização do pagamento. A resposta traz a
+        situação naquele momento: `confirmado`, `recusado` ou `recebido`, se o provedor ainda não
+        respondeu. A mesma `Idempotency-Key` com o mesmo corpo devolve o pedido já criado (200)
+        e não cria outro.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelacaoId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PedidoCriar'
+      responses:
+        '201':
+          description: Pedido criado.
+          headers:
+            Location:
+              schema: { type: string }
+              description: Endereço de consulta do pedido.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pedido' }
+        '200':
+          description: Repetição da mesma chave e do mesmo corpo. Devolve o pedido já criado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pedido' }
+        '401': { $ref: '#/components/responses/NaoAutenticado' }
+        '403': { $ref: '#/components/responses/SemPermissao' }
+        '409':
+          description: Estoque indisponível ou chave de idempotência usada com outro corpo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErroAPI' }
+              examples:
+                semEstoque:
+                  value:
+                    codigo: estoque_indisponivel
+                    mensagem: Um ou mais itens não têm estoque suficiente.
+                    detalhes: [{ campo: itens.0.sku, mensagem: SKU-123 sem saldo }]
+        '422': { $ref: '#/components/responses/DadosInvalidos' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+        '503':
+          description: Provedor de pagamento indisponível. Tente novamente após o prazo informado.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErroAPI' }
+    get:
+      operationId: listarPedidos
+      summary: Lista os pedidos do cliente autenticado
+      parameters:
+        - $ref: '#/components/parameters/CorrelacaoId'
+        - name: limite
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Página de pedidos.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [itens]
+                properties:
+                  itens:
+                    type: array
+                    items: { $ref: '#/components/schemas/Pedido' }
+                  proximo_cursor: { type: string, nullable: true }
+        '401': { $ref: '#/components/responses/NaoAutenticado' }
+        '403': { $ref: '#/components/responses/SemPermissao' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+  /pedidos/{pedidoId}:
+    get:
+      operationId: consultarPedido
+      summary: Consulta um pedido
+      parameters:
+        - $ref: '#/components/parameters/CorrelacaoId'
+        - name: pedidoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Pedido encontrado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Pedido' }
+        '401': { $ref: '#/components/responses/NaoAutenticado' }
+        '403': { $ref: '#/components/responses/SemPermissao' }
+        '404':
+          description: Pedido não existe ou não pertence ao cliente.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErroAPI' }
+        '429': { $ref: '#/components/responses/LimiteExcedido' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Identifica a intenção de compra. Guardada por 24 horas.
+      schema: { type: string, minLength: 8, maxLength: 64 }
+    CorrelacaoId:
+      name: X-Correlacao-Id
+      in: header
+      required: false
+      description: Identificador repassado a todos os registros da chamada. Gerado pela API se ausente.
+      schema: { type: string, maxLength: 64 }
+  responses:
+    NaoAutenticado:
+      description: Token ausente ou inválido.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErroAPI' }
+    SemPermissao:
+      description: Credencial sem permissão para a operação.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErroAPI' }
+    DadosInvalidos:
+      description: Corpo ou parâmetros fora do contrato.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErroAPI' }
+    LimiteExcedido:
+      description: Limite de tráfego excedido.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErroAPI' }
+  schemas:
+    ItemPedido:
+      type: object
+      required: [sku, quantidade]
+      properties:
+        sku: { type: string }
+        quantidade: { type: integer, minimum: 1, maximum: 99 }
+    EnderecoEntrega:
+      type: object
+      required: [cep, logradouro, numero, cidade, uf]
+      properties:
+        cep: { type: string, pattern: '^\d{8}$' }
+        logradouro: { type: string }
+        numero: { type: string }
+        cidade: { type: string }
+        uf: { type: string, minLength: 2, maxLength: 2 }
+    PedidoCriar:
+      type: object
+      required: [itens, endereco_entrega, token_pagamento]
+      properties:
+        itens:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/ItemPedido' }
+        endereco_entrega: { $ref: '#/components/schemas/EnderecoEntrega' }
+        token_pagamento:
+          type: string
+          description: Token emitido pelo provedor de pagamento. Nunca o número do cartão.
+    Pedido:
+      type: object
+      required: [id, situacao, itens, total_centavos, criado_em]
+      properties:
+        id: { type: string, format: uuid }
+        situacao:
+          type: string
+          enum: [recebido, confirmado, recusado, cancelado]
+        itens:
+          type: array
+          items: { $ref: '#/components/schemas/ItemPedido' }
+        total_centavos: { type: integer, minimum: 0 }
+        endereco_entrega: { $ref: '#/components/schemas/EnderecoEntrega' }
+        criado_em: { type: string, format: date-time }
+    ErroAPI:
+      type: object
+      required: [codigo, mensagem]
+      properties:
+        codigo: { type: string }
+        mensagem: { type: string }
+        detalhes:
+          type: array
+          items:
+            type: object
+            properties:
+              campo: { type: string }
+              mensagem: { type: string }
